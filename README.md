@@ -20,6 +20,22 @@ Open quick settings and use the Mixer toggle to adjust per-app volumes.
 Each application ID has one main row.
 The mixer resolves exact desktop application IDs for names and icons when available.
 Streams without an application ID keep separate rows, even when their names match.
+
+An optional local experiment can group these streams by shared process identity.
+Start GNOME Shell with `OK_MIXER_PACTL=1` in its environment to enable this experiment.
+The experiment uses `pactl` JSON metadata when the command is available.
+It requires the standard local Pulse socket and matching host, user, and machine identity.
+Streams group only when both their PID and binary match within that server context.
+Explicit application IDs take priority.
+
+Gvc continues to control volume and mute.
+Missing metadata or command failures keep individual rows.
+Each command has a 1.5 second limit and a 1 MiB output limit.
+
+Snapshots refresh every five seconds and after stream additions or removals.
+The experiment clears cached identities when streams or server state change.
+Remove the environment variable and restart the extension to restore baseline behavior.
+
 Rows sort by application name, with stable identity ties.
 The mixer shows an empty message when no eligible playback streams exist.
 
@@ -55,6 +71,12 @@ They do not test rendered GNOME controls or screen reader output.
 `tests/gnomeSession.py` exercises a headless GNOME Shell with isolated PipeWire inside a disposable Podman container.
 It requires the checkout at `/work` and a writable artifact directory at `/evidence`.
 It refuses to run outside a container.
+
+`tests/vivaldiFixture.mjs` supplies two real silent Vivaldi tabs for the optional experiment.
+Run it only inside an isolated test container with the native session, Vivaldi, and `/tmp/silence.wav`.
+It records client metadata without changing audio property lists.
+`tests/pactlSession.py` exercises the experiment in a separate container and retains its session for review.
+It requires the checkout at `/work`, writable `/evidence`, and the Vivaldi executable at `/opt/vivaldi/vivaldi-bin`.
 
 ## Packaging
 
