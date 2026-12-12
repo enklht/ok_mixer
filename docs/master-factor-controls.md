@@ -41,14 +41,23 @@ At zero master, a new zero-volume member receives factor zero.
 A positive member at zero triggers the external-edit reset policy.
 Removal disconnects the removed member and retains other factors while the group still contains several streams.
 The final removal or extension teardown disconnects all listeners and clears session state.
-No persistent configuration or additional dependency is used.
+The mixer stores no gain state on disk.
+Optional process grouping uses an automatically detected `pactl` executable.
+
+Temporary process identity loss splits controls into fallback rows without audio writes.
+The mixer retains each live stream’s master, factor, and recent volume targets in memory.
+When compatible process groups return, the mixer restores those values without audio writes.
+An effective volume edit in fallback replaces the affected saved factor.
+An edit equal to a recent target has the same acknowledgement ambiguity described above.
+A new member receives its effective volume divided by the retained master.
+A positive member at zero master triggers the external-edit reset policy.
 
 ## Evidence
 
-All 39 Node behavior tests pass.
+All 49 combined Node behavior tests pass.
 They cover master multiplication, independent factors, zero-master edits, mute independence, external edits, delayed echoes, rounding, and membership changes.
 The integrated tests cover the actual row and toggle modules together.
-The GNOME test uses the retained rootless container `ok-mixer-labels-review`.
+The GNOME test uses a disposable rootless container.
 It uses private audio, display, D-Bus, and state directories.
 Its playback clients send zero-filled audio to a null sink.
 The test reads actual effective volumes through `pactl` and slider values through GNOME Shell.
@@ -62,5 +71,5 @@ A reload discards session gain state and initializes factors from current effect
 The mixed-factor screenshot is `/tmp/ok-mixer-labels-review/master-factor-mix.png`.
 The matching slider and audio snapshot is `/tmp/ok-mixer-labels-review/master-factor-levels.json`.
 The successful GNOME test log is `/tmp/ok-mixer-labels-review/master-factor-run.log`.
-The named container remains available for review after the test services stop.
+The test evidence remains available after disposable containers and test services stop.
 Screen reader speech, physical input devices, audible hardware playback, and remote audio servers remain untested.

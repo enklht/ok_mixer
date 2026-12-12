@@ -6,6 +6,7 @@ import http from 'node:http';
 if (!existsSync('/run/.containerenv')) throw Error('Run this fixture inside the isolated test container.');
 if (existsSync('/tmp/vivaldi-profile/DevToolsActivePort')) unlinkSync('/tmp/vivaldi-profile/DevToolsActivePort');
 
+const evidence = process.env.OK_MIXER_TEST_EVIDENCE || '/evidence';
 const titles = ['Amber silent tab', 'Cobalt silent tab'];
 const server = http.createServer((req, res) => {
   if (req.url === '/silence.wav') {
@@ -56,7 +57,7 @@ for (const [i, slug] of ['amber','cobalt'].entries()) {
     `globalThis.ctx=new AudioContext(); globalThis.osc=ctx.createOscillator(); globalThis.gain=ctx.createGain(); gain.gain.value=0; osc.connect(gain).connect(ctx.destination); osc.start(); ctx.resume(); ({title:document.title,state:ctx.state})`,returnByValue:true},sessionId);
   console.log('WEB AUDIO',titles[i],JSON.stringify(result));
 }
-writeFileSync('/evidence/browser-ready.json',JSON.stringify({version:info.Browser,titles}));
+writeFileSync(`${evidence}/browser-ready.json`,JSON.stringify({version:info.Browser,titles}));
 let media=false;
 const exited=new Promise(resolve=>browser.on('exit',resolve));
 while (!existsSync('/tmp/quit-browser')) {
@@ -70,13 +71,13 @@ while (!existsSync('/tmp/quit-browser')) {
     for (const sessionId of sessions) console.log('HTML STATUS',JSON.stringify(await call('Runtime.evaluate',{
       expression:'({paused:audio.paused,readyState:audio.readyState,networkState:audio.networkState,currentTime:audio.currentTime,error:playError,code:audio.error?.code})',returnByValue:true},sessionId)));
     media=true;
-    writeFileSync('/evidence/media-ready','ready');
+    writeFileSync(`${evidence}/media-ready`,'ready');
   }
   if (media && existsSync('/tmp/webaudio-phase')) {
     for(const sessionId of sessions) await call('Runtime.evaluate',{expression:
       `audio.pause(); globalThis.ctx=new AudioContext(); globalThis.osc=ctx.createOscillator(); globalThis.gain=ctx.createGain(); gain.gain.value=0; osc.connect(gain).connect(ctx.destination); osc.start(); ctx.resume(); ctx.state`,returnByValue:true},sessionId);
     media=false;
-    writeFileSync('/evidence/webaudio-restored','ready');
+    writeFileSync(`${evidence}/webaudio-restored`,'ready');
   }
   await delay(500);
 }

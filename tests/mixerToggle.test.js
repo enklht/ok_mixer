@@ -435,3 +435,104 @@ test('pactl fallback maps Pulse indexes, preserves explicit IDs and handles remo
   assert.ok(env.mixer._groups.has('stream:2'));
   env.mixer.destroy();
 });
+
+
+test("process regroup retains master, independent factors, pending writes, and zero restore", () => {
+  const first = new Stream(1), second = new Stream(2);
+  const env = createMixer([first, second], true);
+  const associate = () => {
+    for (const stream of [first, second])
+      env.mixer._pactl.identities.set(stream.get_index(), {
+        key: "process:shared", name: stream.name, description: stream.get_description(),
+      });
+    env.mixer._regroup();
+    return env.mixer._groups.get("process:shared");
+  };
+  let group = associate();
+  group.children.get(1)._slider.value = .8;
+  group.children.get(2)._slider.value = .2;
+  group.item._slider.value = .5;
+  const pushes = [first.pushes, second.pushes];
+  env.mixer._pactl.invalidate();
+  group = associate();
+  assert.equal(group.item._slider.value, .5);
+  assert.equal(group.children.get(1)._slider.value, .8);
+  assert.equal(group.children.get(2)._slider.value, .2);
+  assert.deepEqual([first.volume, second.volume], [40, 10]);
+  assert.deepEqual([first.pushes, second.pushes], pushes);
+  first.volume = 80; // A delayed acknowledgement of the earlier factor write.
+  assert.equal(group.children.get(1)._slider.value, .8);
+  first.volume = 40;
+  group.children.get(1)._slider.value = .6;
+  assert.deepEqual([first.volume, second.volume], [30, 10]);
+  assert.equal(group.item._slider.value, .5);
+  group.item._slider.value = 0;
+  second.change_is_muted(true);
+  env.mixer._pactl.invalidate();
+  group = associate();
+  assert.equal(group.item._slider.value, 0);
+  assert.equal(group.children.get(1)._slider.value, .6);
+  group.item._slider.value = .5;
+  assert.deepEqual([first.volume, second.volume], [30, 10]);
+  assert.equal(second.is_muted, true);
+  env.mixer.destroy();
+});
+
+test("external fallback edits replace stale factors without writing sibling streams", () => {
+  const first = new Stream(1), second = new Stream(2);
+  const env = createMixer([first, second], true);
+  const associate = () => {
+    for (const stream of [first, second])
+      env.mixer._pactl.identities.set(stream.get_index(), {
+        key: "process:shared", name: stream.name, description: stream.get_description(),
+      });
+    env.mixer._regroup();
+    return env.mixer._groups.get("process:shared");
+  };
+  let group = associate();
+  group.item._slider.value = .5;
+  env.mixer._pactl.invalidate();
+  first.volume = 17;
+  group = associate();
+  assert.equal(group.item._slider.value, .5);
+  assert.equal(group.children.get(1)._slider.value, .34);
+  assert.equal(group.children.get(2)._slider.value, .5);
+  assert.deepEqual([first.volume, second.volume], [17, 25]);
+  env.mixer.destroy();
+});
+
+
+test("real process membership changes retain grouped factors and reset single controls", () => {
+  const first = new Stream(1), second = new Stream(2), third = new Stream(3);
+  const env = createMixer([first, second], true);
+  const associate = members => {
+    for (const stream of members)
+      env.mixer._pactl.identities.set(stream.get_index(), {
+        key: "process:shared", name: stream.name, description: stream.get_description(),
+      });
+    env.mixer._regroup();
+    return env.mixer._groups.get("process:shared");
+  };
+  let group = associate([first, second]);
+  group.children.get(1)._slider.value = .8;
+  group.children.get(2)._slider.value = .2;
+  group.item._slider.value = .5;
+  env.add(third);
+  group = associate([first, second, third]);
+  assert.equal(group.item._slider.value, .5);
+  assert.deepEqual([first.volume, second.volume, third.volume], [40, 10, 50]);
+  assert.equal(group.children.get(3)._slider.value, 1);
+  env.remove(3);
+  group = associate([first, second]);
+  assert.equal(group.item._slider.value, .5);
+  assert.equal(group.children.get(1)._slider.value, .8);
+  env.remove(2);
+  group = associate([first]);
+  assert.equal(group.item._slider.value, .4);
+  env.add(second);
+  group = associate([first, second]);
+  assert.equal(group.item._slider.value, 1);
+  assert.equal(group.children.get(1)._slider.value, .4);
+  assert.equal(group.children.get(2)._slider.value, .1);
+  env.mixer.destroy();
+});

@@ -9,7 +9,8 @@ import wave
 if not pathlib.Path('/run/.containerenv').is_file():
     raise SystemExit('Run this test inside a Podman container with /work read-only and /evidence writable.')
 
-evidence = pathlib.Path('/evidence')
+evidence = pathlib.Path(os.environ.get('OK_MIXER_TEST_EVIDENCE', '/evidence'))
+evidence.mkdir(parents=True, exist_ok=True)
 runtime = pathlib.Path('/tmp/ok-mixer-runtime')
 runtime.mkdir(mode=0o700, exist_ok=True)
 os.environ.update(HOME='/root', XDG_CONFIG_HOME='/root/.config',
@@ -151,7 +152,7 @@ try:
     (evidence / 'master-factor-levels.json').write_text(json.dumps(snapshot, indent=2) + '\n')
     screenshot = run(['gdbus', 'call', '--session', '--dest', 'org.gnome.Shell.Screenshot',
           '--object-path', '/org/gnome/Shell/Screenshot', '--method',
-          'org.gnome.Shell.Screenshot.Screenshot', 'false', 'false', '/evidence/master-factor-mix.png'])
+          'org.gnome.Shell.Screenshot.Screenshot', 'false', 'false', str(evidence / 'master-factor-mix.png')])
     assert screenshot.startswith('(true,') and (evidence / 'master-factor-mix.png').stat().st_size > 0
     print('SCREENSHOT', screenshot, snapshot, flush=True)
     # Reload with existing levels. Initial construction must not push audio changes.

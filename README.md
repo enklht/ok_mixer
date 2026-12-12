@@ -70,7 +70,10 @@ A zero stream attached at zero master receives factor zero.
 When one stream remains, its main slider controls its effective volume directly.
 When a second stream arrives, master resets to 100% with factors equal to current effective levels.
 These transitions do not write audio.
-The mixer keeps this state only for the current group lifetime.
+Temporary process regrouping retains the live master, factors, and recent volume targets.
+Fallback rows still control each effective volume independently.
+An external fallback edit replaces that stream’s saved factor when process grouping returns.
+The mixer keeps gain state only until stream removal or extension restart.
 See [master and factor behavior](docs/master-factor-controls.md) for notification handling and test evidence.
 
 Sliders and mute buttons have accessible names.
@@ -95,7 +98,7 @@ See [browser stream findings](docs/browser-stream-investigation.md) for Vivaldi 
 Run the behavior tests with Node.js:
 
 ```bash
-node --test tests/*.test.js
+node --test --test-isolation=none tests/*.test.js
 ```
 
 These tests use GNOME API substitutes.
@@ -111,10 +114,12 @@ See the browser stream findings for the isolated container recipe.
 `tests/vivaldiFixture.mjs` supplies two real silent Vivaldi tabs for automatic process grouping.
 Run it only inside an isolated test container with the native session, Vivaldi, and `/tmp/silence.wav`.
 It records client metadata without changing audio property lists.
-`tests/pactlSession.py` exercises automatic detection and fallback in a separate container and retains its session for review.
+`tests/pactlSession.py` exercises automatic detection, independent factors, process regrouping, and fallback in a separate container.
 It requires the checkout at `/work`, writable `/evidence`, and the Vivaldi executable at `/opt/vivaldi/vivaldi-bin`.
 The harness starts GNOME Shell without an opt-in environment variable.
 It tests startup with and without an executable, Gvc sliders, command failures, incompatible servers, ambiguous metadata, and recovery.
+Set `OK_MIXER_TEST_EVIDENCE` to a writable directory to keep separate test evidence.
+The harness stops its test services after a successful run.
 
 ## Packaging
 

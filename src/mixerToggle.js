@@ -22,6 +22,7 @@ export const MixerToggle = GObject.registerClass(
       this._groups = new Map();
       this._streams = new Map();
       this._fingerprints = new Map();
+      this._gainHistory = new WeakMap();
       this._control = Volume.getMixerControl();
       this._pactl = new PactlIdentity(() => this._regroup());
       this._appsSection = new PopupMenu.PopupMenuSection();
@@ -79,6 +80,23 @@ export const MixerToggle = GObject.registerClass(
     }
 
     _regroup() {
+      // Remember the mix before temporary metadata loss splits process groups.
+      // Copy acknowledgement history too: Gvc can report earlier writes later.
+      for (const group of this._groups.values()) {
+        const volume = group.item._volumeState;
+        if (!volume) continue;
+        for (const [stream, state] of volume.members) {
+          const previous = this._gainHistory.get(stream);
+          if (volume.members.size > 1) {
+            this._gainHistory.set(stream, { master: volume.master, ...state,
+              pending: [...state.pending], effective: stream.volume });
+          } else if (previous && Math.abs(previous.effective - stream.volume) > Math.max(2, volume.norm / 10000) &&
+              !previous.pending.some(write => Date.now() - write.time < 3000 &&
+                Math.abs(write.value - stream.volume) <= Math.max(2, volume.norm / 10000))) {
+            this._gainHistory.delete(stream);
+          }
+        }
+      }
       for (const [id, group] of [...this._streams]) {
         const stream = group.streams.get(id);
         if (this._identity(stream).key !== group.identity.key) {
@@ -86,7 +104,34 @@ export const MixerToggle = GObject.registerClass(
           this._insertStream(stream);
         }
       }
-      for (const group of this._groups.values()) this._updateGroup(group);
+      for (const group of this._groups.values()) {
+        const volume = group.item._volumeState;
+        if (volume && group.streams.size > 1) {
+          const saved = [...group.streams.values()].map(stream => this._gainHistory.get(stream));
+          const masters = new Set(saved.filter(Boolean).map(state => state.master));
+          const master = masters.values().next().value;
+          if (masters.size === 1 && (master > 0 ||
+              [...group.streams.values()].every(stream => stream.volume === 0))) {
+            volume.master = master;
+            for (const [stream, state] of volume.members) {
+              const previous = this._gainHistory.get(stream);
+              if (previous) Object.assign(state, { factor: previous.factor,
+                pending: [...previous.pending], target: previous.target });
+              else state.factor = master > 0 ? stream.volume / volume.norm / master : 0;
+            }
+            volume.changed();
+          }
+        } else if (volume) {
+          for (const [stream, state] of volume.members) {
+            const previous = this._gainHistory.get(stream);
+            if (previous) {
+              state.pending = [...previous.pending];
+              state.target = previous.target;
+            }
+          }
+        }
+        this._updateGroup(group);
+      }
     }
 
     _insertStream(stream) {
@@ -104,6 +149,11 @@ export const MixerToggle = GObject.registerClass(
     }
 
     _streamRemoved(_control, id) {
+      const group = this._streams.get(id);
+      const stream = group?.streams.get(id);
+      if (stream) this._gainHistory.delete(stream);
+      if (group?.streams.size <= 2)
+        for (const member of group.streams.values()) this._gainHistory.delete(member);
       this._fingerprints.delete(id);
       this._removeStream(id);
       this._pactl.invalidate();
