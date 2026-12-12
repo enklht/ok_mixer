@@ -58,11 +58,23 @@ It refuses to run outside a container.
 
 ## Packaging
 
-When publishing, create the extension package using:
+From the repository root, create the extension package:
 
 ```bash
-gnome-extensions pack . --extra-source src/ --out-dir dist/
+make pack
 ```
+
+The ZIP file is `dist/ok_mixer@enklht.github.io.shell-extension.zip`.
+
+For local testing, run this command from the repository root:
+
+```bash
+make install
+```
+
+This command builds the package and replaces the installed user copy.
+Log out and log back in.
+Then enable OK Mixer in the Extensions app.
 
 ## Credits
 
