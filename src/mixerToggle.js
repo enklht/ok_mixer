@@ -8,6 +8,7 @@ import { QuickMenuToggle } from "resource:///org/gnome/shell/ui/quickSettings.js
 import { AppVolumeSlider } from "./appVolumeSlider.js";
 import { compareAppIdentities, resolveStreamIdentity } from "./appIdentity.js";
 import { StreamLabels } from "./streamLabels.js";
+import { PactlIdentity } from "./pactlIdentity.js";
 
 export const MixerToggle = GObject.registerClass(
   class MixerToggle extends QuickMenuToggle {
@@ -20,7 +21,9 @@ export const MixerToggle = GObject.registerClass(
       this.menu.setHeader("audio-volume-high-symbolic", "Volume Mixer");
       this._groups = new Map();
       this._streams = new Map();
+      this._fingerprints = new Map();
       this._control = Volume.getMixerControl();
+      this._pactl = new PactlIdentity(() => this._regroup());
       this._appsSection = new PopupMenu.PopupMenuSection();
       this.menu.addMenuItem(this._appsSection);
       this._emptyItem = new PopupMenu.PopupMenuItem("No applications are playing audio", {
@@ -32,8 +35,21 @@ export const MixerToggle = GObject.registerClass(
         "stream-added", this._streamAdded.bind(this));
       this._streamRemovedId = this._control.connect(
         "stream-removed", this._streamRemoved.bind(this));
+      this._streamChangedId = this._control.connect("stream-changed", (_control, id) => {
+        const stream = this._streams.get(id)?.streams.get(id);
+        if (!stream) return;
+        const fingerprint = this._fingerprint(stream);
+        if (this._fingerprints.get(id) === fingerprint) return;
+        this._fingerprints.set(id, fingerprint);
+        this._pactl.invalidate();
+        this._regroup();
+      });
+      this._stateChangedId = this._control.connect("state-changed", () => {
+        this._pactl.invalidate();
+      });
       for (const stream of this._control.get_streams())
         this._streamAdded(this._control, stream.get_id());
+      this._pactl.refresh();
     }
 
     _streamAdded(control, id) {
@@ -41,7 +57,41 @@ export const MixerToggle = GObject.registerClass(
       const stream = control.lookup_stream_id(id);
       if (!stream || stream.is_event_stream || !(stream instanceof Gvc.MixerSinkInput))
         return;
+      this._insertStream(stream);
+      this._fingerprints.set(id, this._fingerprint(stream));
+      this._pactl.invalidate();
+      this._pactl.refresh();
+    }
+
+    _identity(stream) {
       const identity = resolveStreamIdentity(stream);
+      const process = this._pactl.identities.get(stream.get_index?.());
+      if (!identity.appId && process &&
+          process.name === (stream.get_name?.() || '') &&
+          process.description === (stream.get_description?.() || ''))
+        identity.key = process.key;
+      return identity;
+    }
+
+    _fingerprint(stream) {
+      return JSON.stringify([stream.get_index?.(), stream.get_application_id?.(),
+        stream.get_name?.(), stream.get_description?.(), stream.get_icon_name?.()]);
+    }
+
+    _regroup() {
+      for (const [id, group] of [...this._streams]) {
+        const stream = group.streams.get(id);
+        if (this._identity(stream).key !== group.identity.key) {
+          this._removeStream(id);
+          this._insertStream(stream);
+        }
+      }
+      for (const group of this._groups.values()) this._updateGroup(group);
+    }
+
+    _insertStream(stream) {
+      const id = stream.get_id();
+      const identity = this._identity(stream);
       let group = this._groups.get(identity.key);
       if (!group) {
         group = { identity, streams: new Map(), item: null, details: null,
@@ -54,6 +104,13 @@ export const MixerToggle = GObject.registerClass(
     }
 
     _streamRemoved(_control, id) {
+      this._fingerprints.delete(id);
+      this._removeStream(id);
+      this._pactl.invalidate();
+      this._pactl.refresh();
+    }
+
+    _removeStream(id) {
       const group = this._streams.get(id);
       if (!group) return;
       this._streams.delete(id);
@@ -71,7 +128,7 @@ export const MixerToggle = GObject.registerClass(
     _updateGroup(group) {
       const streams = [...group.streams.values()].sort(
         (a, b) => a.get_id() - b.get_id());
-      group.identity = resolveStreamIdentity(streams[0]);
+      group.identity = { ...this._identity(streams[0]), key: group.identity.key };
       const labels = group.labels.update(streams);
       const identity = { ...group.identity,
         description: streams.length === 1 ? group.identity.description : "" };
@@ -132,14 +189,18 @@ export const MixerToggle = GObject.registerClass(
     }
 
     destroy() {
+      this._pactl.destroy();
       this._control.disconnect(this._streamAddedId);
       this._control.disconnect(this._streamRemovedId);
+      this._control.disconnect(this._streamChangedId);
+      this._control.disconnect(this._stateChangedId);
       for (const group of this._groups.values()) {
         group.item.destroy();
         group.details?.destroy();
       }
       this._groups.clear();
       this._streams.clear();
+      this._fingerprints.clear();
       super.destroy();
     }
   },

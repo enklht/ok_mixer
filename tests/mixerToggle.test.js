@@ -64,6 +64,7 @@ class Stream {
     Object.assign(this, { id, appId, name, _volume: 50, is_muted: false, listeners: new Map(), pushes: 0 });
   }
   get_id() { return this.id; }
+  get_index() { return this.id + 1000; }
   get_application_id() { return this.appId; }
   get_name() { return this.name; }
   get_description() { return `Track ${this.id}`; }
@@ -100,6 +101,12 @@ function createMixer(initial = [], nativeRows = false) {
     Volume: { getMixerControl: () => control }, QuickMenuToggle: Toggle,
     PopupMenu: { PopupMenuSection: Section, PopupMenuItem: Actor, PopupSubMenuMenuItem: SubMenu },
     AppVolumeSlider: Row,
+    PactlIdentity: class {
+      constructor(changed) { this.identities = new Map(); this.changed = changed; }
+      invalidate() { this.identities.clear(); this.changed(); }
+      refresh() {}
+      destroy() { this.identities.clear(); }
+    },
     resolveStreamIdentity: stream => ({ key: stream.appId ? `app:${stream.appId}` : `stream:${stream.id}`,
       name: stream.name, description: stream.get_description() }),
     compareAppIdentities: (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
@@ -381,5 +388,50 @@ test("numbered labels do not collide with literal stream descriptions", () => {
   const before = [...labels];
   env.add(Object.assign(new Stream(8, "org.example.Player"), { get_description: () => "Playback" }));
   assert.deepEqual([...group.children.values()].slice(0, 5).map(child => child._label.text), before);
+  env.mixer.destroy();
+});
+
+test('server state and stream metadata changes discard process associations', () => {
+  const first=new Stream(10), second=new Stream(11);
+  const env=createMixer([first,second],true);
+  const associate=()=>{
+    for(const stream of [first,second])
+      env.mixer._pactl.identities.set(stream.get_index(),{key:'process:server-a',name:stream.name,description:stream.get_description()});
+    env.mixer._regroup();
+  };
+  associate();
+  assert.equal(env.mixer._groups.size,1);
+  env.emit('state-changed');
+  assert.equal(env.mixer._groups.size,2);
+  associate();
+  first.name='Changed client';
+  env.emit('stream-changed',first.id);
+  assert.equal(env.mixer._groups.size,2);
+  assert.equal(env.mixer._groups.get('stream:10').identity.name,'Changed client');
+  assert.equal(env.mixer._pactl.identities.size,0);
+  env.mixer.destroy();
+});
+
+test('pactl fallback maps Pulse indexes, preserves explicit IDs and handles removal', () => {
+  const first=new Stream(1), second=new Stream(2), explicit=new Stream(3,'explicit');
+  const env=createMixer([first,second,explicit],true);
+  const process={key:'process:shared',name:'Player',description:'Track 1'};
+  env.mixer._pactl.identities.set(first.get_id(),process);
+  env.mixer._regroup();
+  assert.equal(env.mixer._groups.size,3);
+  for(const stream of [first,second,explicit])
+    env.mixer._pactl.identities.set(stream.get_index(),{...process,description:stream.get_description()});
+  env.mixer._regroup();
+  assert.equal(env.mixer._groups.size,2);
+  assert.equal(env.mixer._groups.get('process:shared').streams.size,2);
+  assert.ok(env.mixer._groups.has('app:explicit'));
+  const master=env.mixer._groups.get('process:shared').item;
+  first.volume=25;
+  env.emit('stream-changed',first.id);
+  assert.equal(env.mixer._groups.get('process:shared').item,master);
+  assert.equal(env.mixer._groups.get('process:shared').children.size,2);
+  env.remove(1);
+  assert.equal(env.mixer._groups.has('process:shared'),false);
+  assert.ok(env.mixer._groups.has('stream:2'));
   env.mixer.destroy();
 });
