@@ -201,6 +201,7 @@ export const MixerToggle = GObject.registerClass(
       this._groups.clear();
       this._streams.clear();
       this._fingerprints.clear();
+      this.menu.destroy();
       super.destroy();
     }
   },
