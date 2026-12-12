@@ -7,6 +7,7 @@ import { QuickMenuToggle } from "resource:///org/gnome/shell/ui/quickSettings.js
 
 import { AppVolumeSlider } from "./appVolumeSlider.js";
 import { compareAppIdentities, resolveStreamIdentity } from "./appIdentity.js";
+import { StreamLabels } from "./streamLabels.js";
 
 export const MixerToggle = GObject.registerClass(
   class MixerToggle extends QuickMenuToggle {
@@ -43,7 +44,8 @@ export const MixerToggle = GObject.registerClass(
       const identity = resolveStreamIdentity(stream);
       let group = this._groups.get(identity.key);
       if (!group) {
-        group = { identity, streams: new Map(), item: null, details: null, children: new Map() };
+        group = { identity, streams: new Map(), item: null, details: null,
+          children: new Map(), labels: new StreamLabels() };
         this._groups.set(identity.key, group);
       }
       group.streams.set(id, stream);
@@ -70,6 +72,7 @@ export const MixerToggle = GObject.registerClass(
       const streams = [...group.streams.values()].sort(
         (a, b) => a.get_id() - b.get_id());
       group.identity = resolveStreamIdentity(streams[0]);
+      const labels = group.labels.update(streams);
       const identity = { ...group.identity,
         description: streams.length === 1 ? group.identity.description : "" };
       if (!group.item) {
@@ -93,14 +96,16 @@ export const MixerToggle = GObject.registerClass(
         let index = 0;
         for (const stream of streams) {
           const id = stream.get_id();
+          const name = labels.get(id);
+          const childIdentity = { ...resolveStreamIdentity(stream), name,
+            accessibleName: `${group.identity.name}: ${name}`, description: "" };
           let child = group.children.get(id);
           if (!child) {
-            const childIdentity = { ...resolveStreamIdentity(stream),
-              name: stream.get_description?.() || stream.get_name?.() || `Stream ${id}`,
-              description: "" };
-            child = new AppVolumeSlider(stream, this._control, childIdentity);
+            child = new AppVolumeSlider(stream, this._control, childIdentity, group.item._volumeState);
             group.children.set(id, child);
             group.details.menu.addMenuItem(child);
+          } else {
+            child.setStreams([stream], childIdentity);
           }
           group.details.menu.box.set_child_at_index(child.actor, index++);
         }

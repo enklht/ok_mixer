@@ -7,12 +7,16 @@ import time
 import wave
 
 if not pathlib.Path('/run/.containerenv').is_file():
-    raise SystemExit('Run this test inside a disposable Podman container with /work read-only and /evidence writable.')
+    raise SystemExit('Run this test inside a Podman container with /work read-only and /evidence writable.')
 
 evidence = pathlib.Path('/evidence')
 runtime = pathlib.Path('/tmp/ok-mixer-runtime')
 runtime.mkdir(mode=0o700, exist_ok=True)
-os.environ.update(XDG_RUNTIME_DIR=str(runtime), LIBGL_ALWAYS_SOFTWARE='1',
+os.environ.update(HOME='/root', XDG_CONFIG_HOME='/root/.config',
+                  XDG_DATA_HOME='/root/.local/share', XDG_CACHE_HOME='/root/.cache',
+                  XDG_STATE_HOME='/root/.local/state', XDG_RUNTIME_DIR=str(runtime),
+                  PULSE_SERVER=f'unix:{runtime}/pulse/native', PIPEWIRE_REMOTE='pipewire-0',
+                  LIBGL_ALWAYS_SOFTWARE='1',
                   GSETTINGS_BACKEND='memory', NO_AT_BRIDGE='0')
 processes = []
 logs = []
@@ -72,6 +76,7 @@ try:
     wait_for(lambda: run(['pactl', 'info']), 'isolated audio server')
     run(['pactl', 'load-module', 'module-null-sink', 'sink_name=test-output'])
     run(['gsettings', 'set', 'org.gnome.shell', 'enabled-extensions', f"['{uuid}']"])
+    run(['gsettings', 'set', 'org.gnome.desktop.notifications', 'show-banners', 'false'])
     shell = start(['gnome-shell', '--headless', '--wayland', '--virtual-monitor',
                    '1280x720', '--unsafe-mode'], 'gnome-shell')
     wait_for(lambda: evaluate('true'), 'Shell D-Bus evaluation')
@@ -87,12 +92,19 @@ try:
         players.append(start(['paplay', '--device=test-output',
                               '--property=application.id=org.example.Player',
                               '--property=application.name=Player',
-                              f'--property=media.name=Track {index + 1}', '/tmp/silence.wav'], f'player-{index}'))
+                              f'--property=media.name={"Playback" if index == 0 else "Evening radio"}',
+                              '/tmp/silence.wav'], f'player-{index}'))
+        wait_for(lambda: evaluate(f'{group}?.streams.size === {index + 1}'), f'ordered fixture stream {index}')
     wait_for(lambda: evaluate(f'{group}?.streams.size === 2'), 'two live playback streams group')
     evaluate(f"Main.panel.statusArea.quickSettings.menu.open(); {toggle}.menu.open(); {group}.details.menu.open(); true")
     assert evaluate(f'{group}.details.menu.isOpen') is True
     assert evaluate(f'{group}.details.menu.box.get_children().length') == 2
     print('PASS real menu construction and group expansion', flush=True)
+    assert evaluate(f'{group}.item._label.text') == 'Test Player'
+    assert evaluate(f'[...{group}.children.values()].map(c => c._label.text)') == ['Playback', 'Evening radio']
+    assert evaluate(f'[...{group}.children.values()].map(c => c._slider.accessible_name)') == [
+        'Test Player: Playback factor', 'Test Player: Evening radio factor']
+    print('PASS app-only main row, literal descriptions, and accessible app/stream context', flush=True)
     collision = start(['paplay', '--device=test-output', '--property=application.id=org.other.Player',
                        '--property=application.name=Other Player', '/tmp/silence.wav'], 'collision')
     wait_for(lambda: evaluate(f'{toggle}._groups.size === 2'), 'same-name desktop identity collision')
@@ -103,45 +115,107 @@ try:
     collision.terminate()
     collision.wait(timeout=5)
     wait_for(lambda: evaluate(f'{toggle}._groups.size === 1'), 'collision stream removal')
-    evaluate(f"globalThis.testStreams = [...{group}.streams.values()]; testStreams[0].volume=13107; testStreams[0].push_volume(); testStreams[0].change_is_muted(false); testStreams[1].volume=52429; testStreams[1].push_volume(); testStreams[1].change_is_muted(true); true")
-    wait_for(lambda: evaluate(f"{group}.item._statusLabel.text.includes('Mixed mute') && {group}.item._statusLabel.text.includes('Mixed volume')"), 'external mixed states')
-    accessible = evaluate(f"({{slider:{group}.item._slider.accessible_name, button:{group}.item._iconButton.accessible_name, role:{group}.item._iconButton.accessible_role, focus:{group}.item._slider.can_focus, value:{group}.item._slider.value}})")
-    assert 'Mixed mute' in accessible['button'] and 'Mute' in accessible['button']
-    assert accessible['slider'] and accessible['focus']
-    assert abs(accessible['value'] - .2) < .01
-    print('PASS accessible names, state, action, focus, and peak', accessible, flush=True)
-    assert evaluate(f"(async () => {{ const {{default: Atk}} = await import('gi://Atk'); return {group}.item._iconButton.get_accessible().ref_state_set().contains_state(Atk.StateType.INDETERMINATE); }})()") is True
-    print('PASS native mixed accessibility state', flush=True)
-    try:
-        time.sleep(1)
-        print('SCREENSHOT', run(['gdbus', 'call', '--session', '--dest', 'org.gnome.Shell.Screenshot',
-              '--object-path', '/org/gnome/Shell/Screenshot', '--method',
-              'org.gnome.Shell.Screenshot.Screenshot', 'false', 'false', '/evidence/mixer-menu.png']), flush=True)
-    except Exception as error:
-        print('SCREENSHOT LIMIT', str(error), flush=True)
-    evaluate(f'{group}.item._slider.value=.4; true')
-    wait_for(lambda: evaluate("testStreams.every(s => Math.abs(s.volume/65536-.4)<.01 && !s.is_muted)"), 'absolute group edits')
-    evaluate(f"(async () => {{ const {{default: Clutter}} = await import('gi://Clutter'); {group}.item._slider.vfunc_key_press_event({{get_key_symbol: () => Clutter.KEY_Right}}); return true; }})()")
-    wait_for(lambda: evaluate('testStreams.every(s => Math.abs(s.volume/65536-.5)<.01)'), 'native slider arrow key handler')
-    evaluate('testStreams[0].volume=13107; testStreams[0].push_volume(); true')
-    wait_for(lambda: evaluate(f"{group}.item._statusLabel.text.includes('Mixed volume')"), 'mixed volumes before equal-value interaction')
-    evaluate(f"{group}.item._slider.emit('drag-end'); true")
-    wait_for(lambda: evaluate('testStreams.every(s => Math.abs(s.volume/65536-.5)<.01)'), 'explicit equal-value group edit')
-    sink_inputs = json.loads(run(['pactl', '--format=json', 'list', 'sink-inputs']))
-    external_index = str(sink_inputs[0]['index'])
-    run(['pactl', 'set-sink-input-volume', external_index, '30%'])
-    wait_for(lambda: evaluate(f"{group}.item._statusLabel.text.includes('Mixed volume') && testStreams.some(s => Math.abs(s.volume/65536-.3)<.01)"), 'external pactl volume change')
-    run(['pactl', 'set-sink-input-mute', external_index, 'yes'])
-    wait_for(lambda: evaluate(f"{group}.item._iconButton.accessible_name.includes('Mixed mute')"), 'external pactl mute change')
+    evaluate(f"globalThis.testStreams = [...{group}.streams.values()]; true")
+    indexes = evaluate('testStreams.map(s => s.get_index())')
+
+    def actual_levels():
+        inputs = json.loads(run(['pactl', '--format=json', 'list', 'sink-inputs']))
+        by_index = {item['index']: item for item in inputs}
+        return [next(iter(by_index[index]['volume'].values()))['value'] / 65536 for index in indexes]
+
+    def actual_levels_single():
+        inputs = json.loads(run(['pactl', '--format=json', 'list', 'sink-inputs']))
+        return next(iter(inputs[0]['volume'].values()))['value'] / 65536
+
+    def expect_levels(expected, message):
+        return wait_for(lambda: all(abs(a - b) < .002 for a, b in zip(actual_levels(), expected)), message)
+
+    def external(index, percent):
+        run(['pactl', 'set-sink-input-volume', str(index), f'{percent}%'])
+
+    for index in indexes:
+        run(['pactl', 'set-sink-input-mute', str(index), 'no'])
+    wait_for(lambda: evaluate('testStreams.every(s => !s.is_muted)'), 'known unmuted fixture')
+    external(indexes[0], 80)
+    external(indexes[1], 20)
+    wait_for(lambda: evaluate(f"[...{group}.children.values()].every((c,i) => Math.abs(c._slider.value-[.8,.2][i])<.002)"), 'external levels become factors at master 100%')
+    evaluate(f'{group}.item._slider.value=.5; true')
+    expect_levels([.4, .1], 'master 50% produces real 40% and 10%')
+    time.sleep(.5)
+    factors = evaluate(f'[...{group}.children.values()].map(c => c._slider.value)')
+    assert all(abs(a-b)<.002 for a,b in zip(factors,[.8,.2]))
+    evaluate(f'Main.overview.hide(); Main.panel.statusArea.quickSettings.menu.open(); {toggle}.menu.open(); {group}.details.menu.open(); true')
+    time.sleep(2)
+    snapshot = evaluate(f'({{master:{group}.item._slider.value,status:{group}.item._statusLabel.text,children:[...{group}.children.values()].map(c => ({{text:c._label.text,value:c._slider.value,status:c._statusLabel.text,accessible:c._slider.accessible_name}}))}})')
+    snapshot['actual_levels'] = actual_levels()
+    (evidence / 'master-factor-levels.json').write_text(json.dumps(snapshot, indent=2) + '\n')
+    screenshot = run(['gdbus', 'call', '--session', '--dest', 'org.gnome.Shell.Screenshot',
+          '--object-path', '/org/gnome/Shell/Screenshot', '--method',
+          'org.gnome.Shell.Screenshot.Screenshot', 'false', 'false', '/evidence/master-factor-mix.png'])
+    assert screenshot.startswith('(true,') and (evidence / 'master-factor-mix.png').stat().st_size > 0
+    print('SCREENSHOT', screenshot, snapshot, flush=True)
+    # Reload with existing levels. Initial construction must not push audio changes.
+    before = actual_levels()
+    evaluate(f"globalThis.oldVolumeState = {group}.item._volumeState; Main.extensionManager.disableExtension('{uuid}'); true")
+    assert evaluate('oldVolumeState.members.size === 0 && oldVolumeState.observers.size === 0') is True
+    evaluate(f"Main.extensionManager.enableExtension('{uuid}'); true")
+    wait_for(lambda: evaluate(f'{group}?.streams.size === 2'), 'reopen with existing streams')
+    assert actual_levels() == before
+    assert evaluate(f'{group}.item._slider.value') == 1
+    print('PASS initial open preserves actual audio', before, flush=True)
+    assert all(abs(a-b)<.002 for a,b in zip(evaluate(f'[...{group}.children.values()].map(c => c._slider.value)'), before))
+    evaluate(f'[...{group}.children.values()][0]._slider.value=.8; [...{group}.children.values()][1]._slider.value=.2; {group}.item._slider.value=.5; true')
+    expect_levels([.4, .1], 'mix after reopen')
+    evaluate(f'[...{group}.children.values()][0]._slider.value=.6; true')
+    expect_levels([.3, .1], 'one factor changes only its effective stream')
+    assert evaluate(f'{group}.item._slider.value') == .5
+    run(['pactl', 'set-sink-input-mute', str(indexes[1]), 'yes'])
+    wait_for(lambda: evaluate(f"{group}.item._iconButton.accessible_name.includes('Mixed mute')"), 'independent external mute')
+    evaluate(f'{group}.item._slider.value=0; true')
+    expect_levels([0, 0], 'zero master silences both streams')
+    evaluate(f'[...{group}.children.values()][0]._slider.value=.3; true')
+    expect_levels([0, 0], 'factor edit at zero remains silent')
+    evaluate(f'{group}.item._slider.value=.5; true')
+    expect_levels([.15, .1], 'raising master restores edited mix')
+    assert evaluate('testStreams.map(s => s.is_muted)') == [False, True]
+    time.sleep(3.1)  # Outside the bounded acknowledgement history.
+    external(indexes[0], 90)
+    wait_for(lambda: evaluate(f'Math.abs([...{group}.children.values()][0]._slider.value-1.8)<.002'), 'external level above master exposes factor 180%')
+    expect_levels([.9, .1], 'external edit leaves sibling unchanged')
+    assert evaluate(f'{group}.item._slider.value') == .5
+    evaluate(f'{group}.item._slider.value=0; true')
+    expect_levels([0, 0], 'zero before external rebase')
+    external(indexes[0], 30)
+    wait_for(lambda: evaluate(f'{group}.item._slider.value === 1'), 'positive external edit at zero rebases master')
+    expect_levels([.3, 0], 'external rebase does not write siblings')
     evaluate(f"{group}.item._iconButton.emit('clicked', 1); true")
     wait_for(lambda: evaluate('testStreams.every(s => s.is_muted)'), 'group mute')
     evaluate(f"{group}.item._iconButton.emit('clicked', 1); true")
     wait_for(lambda: evaluate('testStreams.every(s => !s.is_muted)'), 'group unmute')
-    evaluate(f"globalThis.testMaster = {group}.item; {group}.item._slider.grab_key_focus(); true")
+    duplicate = start(['paplay', '--device=test-output', '--property=application.id=org.example.Player',
+                       '--property=application.name=Player', '--property=media.name=Playback',
+                       '/tmp/silence.wav'], 'duplicate')
+    wait_for(lambda: evaluate(f'{group}?.streams.size === 3'), 'live attach')
+    expect_levels([.3, 0], 'live attach leaves existing audio unchanged')
+    assert evaluate(f'[...{group}.children.values()].map(c => c._label.text)') == [
+        'Playback 1', 'Evening radio', 'Playback 2']
+    duplicate.terminate()
+    duplicate.wait(timeout=5)
+    wait_for(lambda: evaluate(f'{group}?.streams.size === 2'), 'duplicate removal')
+    assert evaluate(f'[...{group}.children.values()][0]._label.text') == 'Playback 1'
+    evaluate(f'{group}.item._slider.value=.4; true')
+    expect_levels([.12, 0], 'master retains factors after membership update')
+    evaluate(f"(async () => {{ const {{default: Clutter}} = await import('gi://Clutter'); {group}.item._slider.vfunc_key_press_event({{get_key_symbol: () => Clutter.KEY_Right}}); return true; }})()")
+    expect_levels([.15, 0], 'native master arrow key handler')
+    evaluate(f'globalThis.testMaster = {group}.item; true')
     players[0].terminate()
     players[0].wait(timeout=5)
     wait_for(lambda: evaluate(f'{group}?.streams.size === 1 && {group}.details === null'), 'many to one transition')
     assert evaluate(f'{group}.item === testMaster') is True
+    assert evaluate(f'{group}.item._label.text') == 'Test Player'
+    assert evaluate(f'{group}.item._slider.accessible_name') == 'Test Player volume'
+    evaluate(f'{group}.item._slider.value=.35; true')
+    wait_for(lambda: abs(actual_levels_single() - .35) < .002, 'single app control after transition')
     players[1].terminate()
     players[1].wait(timeout=5)
     wait_for(lambda: evaluate(f'{toggle}._groups.size === 0 && {toggle}._emptyItem.visible'), 'one to zero transition')
@@ -149,7 +223,7 @@ try:
     print('PASS extension disable after stream teardown', flush=True)
 except Exception:
     try:
-        print('FAILURE STATE', evaluate(f"({{streams:typeof testStreams === 'undefined' ? [] : testStreams.map(s => ({{volume:s.volume,muted:s.is_muted}})),status:{group}?.item._statusLabel.text}})"), flush=True)
+        print('FAILURE STATE', evaluate(f"({{labels:[...({group}?.children.values() || [])].map(c=>({{text:c._label.text,name:c._streams[0].get_description()}})),streams:typeof testStreams === 'undefined' ? [] : testStreams.map(s => ({{volume:s.volume,muted:s.is_muted}})),status:{group}?.item._statusLabel.text}})"), flush=True)
     except Exception as error:
         print('FAILURE STATE unavailable', str(error), flush=True)
     raise

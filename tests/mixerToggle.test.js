@@ -104,6 +104,8 @@ function createMixer(initial = [], nativeRows = false) {
       name: stream.name, description: stream.get_description() }),
     compareAppIdentities: (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key),
   });
+  vm.runInContext(readFileSync(new URL("../src/streamLabels.js", import.meta.url), "utf8")
+    .replace(/^export /gm, ""), context);
   if (nativeRows) {
     class MenuItem extends Actor {
       constructor(...args) { super(); this._init(...args); }
@@ -113,7 +115,7 @@ function createMixer(initial = [], nativeRows = false) {
       constructor(value) { super(); this.value = value; }
       get value() { return this._value; }
       set value(value) {
-        const next = Math.max(0, Math.min(1, value));
+        const next = Math.max(0, Math.min(this.maximum_value || 1, value));
         if (next === this._value) return;
         this._value = next;
         this.emit("notify::value");
@@ -244,22 +246,22 @@ test("integrated real modules synchronize masters, children, external changes, a
   const master = group.item;
   env.add(second);
   assert.equal(group.item, master);
-  assert.equal(first.listeners.size, 2);
-  assert.equal(second.listeners.size, 2);
+  assert.equal(first.listeners.size, 1);
+  assert.equal(second.listeners.size, 1);
   first.volume = 20;
   second.volume = 80;
   second.change_is_muted(true);
-  assert.equal(master._slider.value, 0.2);
-  assert.match(master._statusLabel.text, /Mixed volume.*Mixed mute/);
+  assert.equal(master._slider.value, 1);
+  assert.match(master._statusLabel.text, /Master 100%.*Mixed mute/);
   assert.equal(first.pushes + second.pushes, 0);
   group.children.get(2)._slider.value = 0.7;
-  assert.equal(master._slider.value, 0.7);
+  assert.equal(master._slider.value, 1);
   assert.equal(first.volume, 20);
   master._slider.value = 0.4;
-  assert.equal(first.volume, 40);
-  assert.equal(second.volume, 40);
-  assert.equal(group.children.get(1)._slider.value, 0.4);
-  assert.equal(group.children.get(2)._slider.value, 0.4);
+  assert.equal(first.volume, 8);
+  assert.equal(second.volume, 28);
+  assert.equal(group.children.get(1)._slider.value, 0.2);
+  assert.equal(group.children.get(2)._slider.value, 0.7);
   master._iconButton.emit("clicked");
   assert.equal(first.is_muted, true);
   assert.equal(second.is_muted, true);
@@ -269,11 +271,115 @@ test("integrated real modules synchronize masters, children, external changes, a
   assert.equal(second.listeners.size, 1);
   assert.equal(group.item, master);
   assert.equal(group.details, null);
-  assert.equal(master._label.text, "Player: Track 2");
+  assert.equal(master._label.text, "Player");
   first.volume = 100;
-  assert.equal(master._slider.value, 0);
+  assert.equal(master._slider.value, 0.28);
   env.remove(2);
   assert.equal(second.listeners.size, 0);
   assert.equal(env.mixer._emptyItem.visible, true);
+  env.mixer.destroy();
+});
+
+test("expanded details retain every description and app context without changing identities", () => {
+  for (const name of ["Vivaldi", "Discord"]) {
+    const first = new Stream(1, "org.example.Browser", name);
+    const second = new Stream(2, "org.example.Browser.desktop", name);
+    const third = new Stream(3, "org.example.Browser", name);
+    first.get_description = () => "  pLaYbAcK ";
+    second.get_description = () => "Live Playback";
+    third.get_description = () => "Playback Session";
+    const env = createMixer([first], true);
+    const group = env.mixer._groups.get("app:org.example.Browser");
+    assert.equal(group.item._label.text, name);
+    env.add(second);
+    env.add(third);
+    assert.equal(env.mixer._groups.size, 1);
+    assert.equal(group.details.label.text, `${name}: Individual streams (3)`);
+    for (const [id, label] of [[1, "pLaYbAcK"], [2, "Live Playback"], [3, "Playback Session"]]) {
+      const child = group.children.get(id);
+      assert.equal(child._label.text, label);
+      assert.equal(child._slider.accessible_name, `${name}: ${label} factor`);
+      assert.equal(child._iconButton.accessible_name, `Unmuted. Mute ${name}: ${label}`);
+    }
+    group.children.get(1)._iconButton.emit("clicked");
+    assert.equal(first.is_muted, true);
+    assert.equal(second.is_muted, false);
+    env.remove(2);
+    env.remove(3);
+    assert.equal(group.item._label.text, name);
+    assert.equal(group.details, null);
+    assert.equal(group.identity.key, "app:org.example.Browser");
+    env.mixer.destroy();
+  }
+});
+
+test("observed Vivaldi streams without application IDs keep separate app-only rows", () => {
+  const first = new Stream(1, "", "Vivaldi");
+  const second = new Stream(2, "", "Vivaldi");
+  first.get_index = () => 55;
+  second.get_index = () => 61;
+  for (const stream of [first, second]) {
+    stream.get_description = () => "Playback";
+    stream.get_icon_name = () => "vivaldi";
+  }
+  const env = createMixer([first, second], true);
+  assert.equal(env.mixer._groups.size, 2);
+  for (const key of ["stream:1", "stream:2"]) {
+    const group = env.mixer._groups.get(key);
+    assert.equal(group.item._label.text, "Vivaldi");
+    assert.equal(group.item._slider.accessible_name, "Vivaldi volume");
+    assert.equal(group.item._iconButton.accessible_name, "Unmuted. Mute Vivaldi");
+    assert.equal(group.details, null);
+  }
+  env.mixer.destroy();
+});
+
+test("duplicate and missing descriptions keep distinct numbers through membership changes", () => {
+  const make = (id, description) => {
+    const stream = new Stream(id, "org.example.Player", "Player");
+    stream.get_description = () => description;
+    return stream;
+  };
+  const env = createMixer([make(10, "Playback")], true);
+  const group = env.mixer._groups.get("app:org.example.Player");
+  env.add(make(20, "Playback"));
+  const first = group.children.get(10);
+  const second = group.children.get(20);
+  assert.equal(first._label.text, "Playback 1");
+  assert.equal(second._label.text, "Playback 2");
+  env.add(make(30, ""));
+  env.add(make(40, null));
+  assert.equal(group.children.get(30)._label.text, "Stream 1");
+  assert.equal(group.children.get(40)._label.text, "Stream 2");
+  env.remove(10);
+  assert.equal(group.children.get(20), second);
+  assert.equal(second._label.text, "Playback 2");
+  env.add(make(50, "Playback"));
+  assert.equal(group.children.get(50)._label.text, "Playback 3");
+  env.remove(30);
+  env.remove(40);
+  env.remove(50);
+  assert.equal(group.details, null);
+  assert.equal(group.item._label.text, "Player");
+  env.add(make(60, "Playback"));
+  assert.equal(group.children.get(20)._label.text, "Playback 2");
+  assert.equal(group.children.get(60)._label.text, "Playback 4");
+  assert.equal(group.children.get(20)._slider.accessible_name, "Player: Playback 2 factor");
+  env.mixer.destroy();
+});
+
+test("numbered labels do not collide with literal stream descriptions", () => {
+  const streams = ["Playback", "Playback", "Playback 1", "", "Stream 1"].map((description, index) => {
+    const stream = new Stream(index + 1, "org.example.Player");
+    stream.get_description = () => description;
+    return stream;
+  });
+  const env = createMixer(streams, true);
+  const group = env.mixer._groups.get("app:org.example.Player");
+  const labels = [...group.children.values()].map(child => child._label.text);
+  assert.equal(new Set(labels).size, streams.length);
+  const before = [...labels];
+  env.add(Object.assign(new Stream(8, "org.example.Player"), { get_description: () => "Playback" }));
+  assert.deepEqual([...group.children.values()].slice(0, 5).map(child => child._label.text), before);
   env.mixer.destroy();
 });
