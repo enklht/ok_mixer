@@ -54,7 +54,8 @@ def wait_for(predicate, message, timeout=60):
 
 os.environ.update(HOME='/root', XDG_STATE_HOME='/tmp/state', XDG_CONFIG_HOME='/tmp/config',
                   XDG_DATA_HOME='/root/.local/share', XDG_CACHE_HOME='/tmp/cache',
-                  PULSE_SERVER=f'unix:{runtime}/pulse/native', OK_MIXER_PACTL='1', VIVALDI_FFMPEG_AUTO='0')
+                  PULSE_SERVER=f'unix:{runtime}/pulse/native', VIVALDI_FFMPEG_AUTO='0')
+assert 'OK_MIXER_PACTL' not in os.environ
 config = pathlib.Path('/tmp/config/wireplumber/wireplumber.conf.d')
 config.mkdir(parents=True, exist_ok=True)
 (config / 'isolation.conf').write_text('wireplumber.profiles = { main = { hardware.audio = disabled hardware.bluetooth = disabled hardware.video-capture = disabled } }')
@@ -121,9 +122,20 @@ wait_for(lambda: evaluate('t._groups.size===2 && [...t._groups.keys()].every(k=>
 run(['mv','/usr/bin/pactl-disabled','/usr/bin/pactl'])
 evaluate('t._pactl.refresh(); true')
 wait_for(lambda: evaluate('t._groups.size===1'), 'restored pactl regroup')
-for label, script in [('invalid JSON', '#!/bin/sh\nprintf invalid'),
+server = json.loads(run(['pactl', '--format=json', 'info']))
+ambiguous = inputs()
+ambiguous[0]['properties'].pop('application.process.machine_id', None)
+incompatible = {**server, 'server_string': 'tcp:other-host'}
+def metadata_script(info, streams):
+    return ("#!/usr/bin/python3\nimport json, sys\n"
+            f"print(json.dumps({streams!r} if 'list' in sys.argv else {info!r}))\n")
+
+for label, script in [('command failure', '#!/bin/sh\nexit 1'),
+                      ('invalid JSON', '#!/bin/sh\nprintf invalid'),
                       ('timeout', '#!/bin/sh\nexec sleep 10'),
-                      ('oversized output', '#!/bin/sh\nhead -c 1100000 /dev/zero')]:
+                      ('oversized output', '#!/bin/sh\nhead -c 1100000 /dev/zero'),
+                      ('incompatible server', metadata_script(incompatible, inputs())),
+                      ('ambiguous metadata', metadata_script(server, ambiguous))]:
     run(['mv','/usr/bin/pactl','/usr/bin/pactl-real'])
     pathlib.Path('/usr/bin/pactl').write_text(script)
     pathlib.Path('/usr/bin/pactl').chmod(0o755)
@@ -144,14 +156,15 @@ wait_for(lambda: pathlib.Path('/evidence/webaudio-restored').exists(), 'restored
 wait_for(lambda: evaluate('t._groups.size===1'), 'restored silent grouping')
 evaluate(f"Main.extensionManager.disableExtension('{uuid}'); true")
 print('PASS extension disable with live streams', flush=True)
-evaluate("(async()=>{ const {default:GLib}=await import('gi://GLib'); GLib.unsetenv('OK_MIXER_PACTL'); return true; })()")
+run(['mv','/usr/bin/pactl','/usr/bin/pactl-disabled'])
 evaluate(f"Main.extensionManager.enableExtension('{uuid}'); true")
-wait_for(lambda: evaluate(f'{toggle}._groups.size===2'), 'experiment disabled baseline')
+wait_for(lambda: evaluate(f'{toggle}._groups.size===2 && {toggle}._pactl._timer===0'), 'startup without executable baseline')
+evaluate(f"globalThis.t={toggle}; globalThis.g=[...t._groups.values()][0]; g.item._slider.value=.3; true")
+wait_for(lambda: evaluate('[...g.streams.values()].every(s=>Math.abs(s.volume/65536-.3)<.01)'), 'missing executable slider through Gvc')
 evaluate(f"Main.extensionManager.disableExtension('{uuid}'); true")
-evaluate("(async()=>{ const {default:GLib}=await import('gi://GLib'); GLib.setenv('OK_MIXER_PACTL','1',true); return true; })()")
+run(['mv','/usr/bin/pactl-disabled','/usr/bin/pactl'])
 evaluate(f"Main.extensionManager.enableExtension('{uuid}'); true")
-wait_for(lambda: evaluate(f'{toggle}._groups.size===1'), 're-enabled experiment')
+wait_for(lambda: evaluate(f'{toggle}._groups.size===1'), 'automatic detection after re-enable')
 print('RETAINED session and container for review', flush=True)
 while True:
     time.sleep(30)
-

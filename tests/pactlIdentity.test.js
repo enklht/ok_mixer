@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import vm from 'node:vm';
 
 const context = vm.createContext({TextDecoder, Uint8Array,
-  Gio: {}, GLib: {getenv:()=> '1', file_get_contents:()=>[true,new TextEncoder().encode('machine')],
+  Gio: {}, GLib: {find_program_in_path:()=> '/usr/bin/pactl', file_get_contents:()=>[true,new TextEncoder().encode('machine')],
     get_user_runtime_dir:()=>'/run/user/1', get_host_name:()=> 'host', get_user_name:()=> 'user',
     timeout_add:()=> 1, Source:{remove:()=>{}}}});
 vm.runInContext(readFileSync(new URL('../src/pactlIdentity.js',import.meta.url),'utf8')
@@ -16,6 +16,30 @@ const input = (index=4, overrides={}) => ({index,properties:{
   'application.process.id':'12','application.process.binary':'vivaldi-bin',
   'application.process.host':'host','application.process.user':'user',
   'application.process.machine_id':'machine','application.name':'Vivaldi','media.name':'Playback',...overrides}});
+
+test('automatically uses the executable found on PATH without an environment opt-in',async()=>{
+  const calls=[];
+  const client=new PactlIdentity(()=>{},async(args,pending,program)=>{
+    calls.push(program);
+    return args[0]==='list'?[input()]:info;
+  });
+  await client.refresh();
+  assert.equal(client.identities.size,1);
+  assert.deepEqual(calls,Array(3).fill('/usr/bin/pactl'));
+  client.destroy();
+});
+test('missing executable retains baseline without reads or a timer',async()=>{
+  const find=context.GLib.find_program_in_path;
+  context.GLib.find_program_in_path=()=>null;
+  let client;
+  try {
+    client=new PactlIdentity(()=>assert.fail('unexpected change'),()=>assert.fail('unexpected command'));
+  } finally { context.GLib.find_program_in_path=find; }
+  await client.refresh();
+  assert.equal(client._timer,0);
+  assert.equal(client.identities.size,0);
+  client.destroy();
+});
 
 test('only a shared process in the same local server context groups',()=>{
   const ids=processIdentities([input(),input(8)],info,local);

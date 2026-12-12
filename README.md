@@ -19,22 +19,24 @@ Open quick settings and use the Mixer toggle to adjust per-app volumes.
 
 Each application ID has one main row.
 The mixer resolves exact desktop application IDs for names and icons when available.
-Streams without an application ID keep separate rows, even when their names match.
+Streams without an application ID can group by shared process identity.
+OK Mixer automatically finds an executable `pactl` on the PATH inherited by GNOME Shell.
+When available, the command supplies optional JSON metadata.
+No user setting or environment opt-in is required.
 
-An optional local experiment can group these streams by shared process identity.
-Start GNOME Shell with `OK_MIXER_PACTL=1` in its environment to enable this experiment.
-The experiment uses `pactl` JSON metadata when the command is available.
 It requires the standard local Pulse socket and matching host, user, and machine identity.
 Streams group only when both their PID and binary match within that server context.
 Explicit application IDs take priority.
 
 Gvc continues to control volume and mute.
-Missing metadata or command failures keep individual rows.
+A missing executable, incompatible server, ambiguous metadata, or command failure keeps baseline rows and working controls.
+Matching display names alone never establish a group.
 Each command has a 1.5 second limit and a 1 MiB output limit.
 
 Snapshots refresh every five seconds and after stream additions or removals.
-The experiment clears cached identities when streams or server state change.
-Remove the environment variable and restart the extension to restore baseline behavior.
+The mixer clears cached identities when streams or server state change.
+It stores no grouping or audio state on disk.
+If `pactl` becomes available after extension startup, restart the extension to detect it.
 
 Rows sort by application name, with stable identity ties.
 The mixer shows an empty message when no eligible playback streams exist.
@@ -106,11 +108,13 @@ It refuses to run outside a container.
 The test captures the expanded native menu with live silent streams.
 See the browser stream findings for the isolated container recipe.
 
-`tests/vivaldiFixture.mjs` supplies two real silent Vivaldi tabs for the optional experiment.
+`tests/vivaldiFixture.mjs` supplies two real silent Vivaldi tabs for automatic process grouping.
 Run it only inside an isolated test container with the native session, Vivaldi, and `/tmp/silence.wav`.
 It records client metadata without changing audio property lists.
-`tests/pactlSession.py` exercises the experiment in a separate container and retains its session for review.
+`tests/pactlSession.py` exercises automatic detection and fallback in a separate container and retains its session for review.
 It requires the checkout at `/work`, writable `/evidence`, and the Vivaldi executable at `/opt/vivaldi/vivaldi-bin`.
+The harness starts GNOME Shell without an opt-in environment variable.
+It tests startup with and without an executable, Gvc sliders, command failures, incompatible servers, ambiguous metadata, and recovery.
 
 ## Packaging
 
