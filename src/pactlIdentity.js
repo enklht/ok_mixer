@@ -32,11 +32,11 @@ export function processIdentities(inputs, info, local) {
   return result;
 }
 
-export function readPactl(args, pending) {
+export function readPactl(args, pending, program) {
   return new Promise((resolve, reject) => {
     let process;
     try {
-      process = Gio.Subprocess.new(['pactl', '--format=json', ...args],
+      process = Gio.Subprocess.new([program, '--format=json', ...args],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
     } catch (error) { reject(error); return; }
     const cancellable = new Gio.Cancellable();
@@ -91,8 +91,9 @@ export class PactlIdentity {
     this._destroyed = false;
     this.identities = new Map();
     this._timer = 0;
-    if (GLib.getenv('OK_MIXER_PACTL') !== '1') return;
     try {
+      this._program = GLib.find_program_in_path('pactl');
+      if (!this._program) return;
       const [, bytes] = GLib.file_get_contents('/etc/machine-id');
       this._local = { runtime: GLib.get_user_runtime_dir(), host: GLib.get_host_name(),
         user: GLib.get_user_name(), machine: new TextDecoder().decode(bytes).trim() };
@@ -116,9 +117,9 @@ export class PactlIdentity {
     const generation = this._generation;
     let identities = new Map();
     try {
-      const before = await this._read(['info'], this._pending);
-      const inputs = await this._read(['list', 'sink-inputs'], this._pending);
-      const after = await this._read(['info'], this._pending);
+      const before = await this._read(['info'], this._pending, this._program);
+      const inputs = await this._read(['list', 'sink-inputs'], this._pending, this._program);
+      const after = await this._read(['info'], this._pending, this._program);
       if (['server_string', 'cookie', 'host_name', 'user_name', 'server_name', 'server_version']
         .every(key => before[key] === after[key]))
         identities = processIdentities(inputs, after, this._local);
